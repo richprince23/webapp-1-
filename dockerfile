@@ -15,7 +15,9 @@ RUN /opt/venv/bin/python init_db.py
 #  Stage 2: minimal runtime 
 FROM python:3.9-slim
 
-RUN useradd -m secureuser
+RUN useradd -m secureuser \
+ && mkdir /data \
+ && chown secureuser:secureuser /data
 
 WORKDIR /app
 
