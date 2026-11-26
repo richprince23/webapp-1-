@@ -1,0 +1,28 @@
+# VCS
+.git
+.gitignore
+
+# Virtual envs
+.venv
+venv
+env
+
+# Python cruft
+__pycache__
+*.pyc
+*.pyo
+
+# Local database (rebuilt from schema.sql in the builder stage)
+*.db
+*.sqlite3
+
+# Docker / editor / secrets
+Dockerfile
+dockerfile
+.dockerignore
+.env
+.env.*
+.vscode
+.idea
+.DS_Store
+README.txt

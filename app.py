@@ -1,9 +1,10 @@
 # app.py
+import os
 import sqlite3
 from flask import Flask, request, redirect, url_for, make_response, flash
 
 def get_db_connection():
-    conn = sqlite3.connect('database.db')
+    conn = sqlite3.connect(os.environ.get('DB_PATH', 'database.db'))
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -462,4 +463,4 @@ def admin_panel():
     return html
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=8080,debug=True)
+    app.run(host='0.0.0.0', port=8080, debug=os.environ.get('FLASK_DEBUG') == '1')
