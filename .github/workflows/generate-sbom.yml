@@ -1,29 +1,85 @@
 name: Task E - Supply Chain Audit (SBOM)
 
 on:
- push:
-   branches: [ "main", "master" ]
+  push:
+    branches: ["main", "master"]
 
+permissions:
+  contents: read
+
+# Third-party actions are pinned to commit SHAs because tags can be moved.
 jobs:
- generate-sbom:
-   name: Build and Scan Container
-   runs-on: ubuntu-latest
-   steps:
-     - name: Checkout repository
-       uses: actions/checkout@v4
+  generate-sbom:
+    name: Build, Generate and Sign SBOM
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for Cosign keyless signing
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-     - name: Build local container image
-       run: docker build -t temp-target:latest .
+      - name: Build local container image
+        run: docker build -t temp-target:latest .
 
-     - name: Run Anchore Syft
-       uses: anchore/sbom-action@v0
-       with:
-         image: "temp-target:latest"
-         format: "cyclonedx-json"
-         output-file: "sbom.json"
+      - name: Run Anchore Syft
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: "temp-target:latest"
+          format: "cyclonedx-json@1.6" # Trivy 0.70.0 cannot read the 1.7 default
+          output-file: "sbom.json"
+          upload-artifact: false # only the signed copy is uploaded below
 
-     - name: Save Artifact for Auditors
-       uses: actions/upload-artifact@v4
-       with:
-         name: cyclonedx-sbom
-         path: sbom.json
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign SBOM (keyless)
+        run: cosign sign-blob --yes --bundle sbom.json.sigstore.json sbom.json
+
+      - name: Save Artifact for Auditors
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cyclonedx-sbom
+          path: |
+            sbom.json
+            sbom.json.sigstore.json
+          if-no-files-found: error
+
+  scan-sbom:
+    name: Scan SBOM for Vulnerabilities
+    needs: generate-sbom
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download signed SBOM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cyclonedx-sbom
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Verify SBOM signature
+        run: |
+          cosign verify-blob \
+            --bundle sbom.json.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            sbom.json
+
+      - name: Report all known vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: sbom
+          scan-ref: sbom.json
+          format: table
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          exit-code: "0"
+
+      - name: Fail on CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: sbom
+          scan-ref: sbom.json
+          format: table
+          severity: CRITICAL
+          exit-code: "1"
