@@ -1,0 +1,34 @@
+# Custom Semgrep rules for the 7021SCN shop app (Task C).
+# Stock rulesets miss these because they are about how this app uses data,
+# not about a dangerous API call.
+rules:
+  - id: flask-identity-from-raw-cookie
+    languages: [python]
+    severity: ERROR
+    message: >-
+      The logged-in user is read from a plain cookie. Cookies are client
+      controlled, so anyone can set username=admin and become admin.
+      Use Flask's signed session (session['username']) instead.
+    metadata:
+      cwe: "CWE-565: Reliance on Cookies without Validation and Integrity Checking"
+      owasp: "A07:2025 - Authentication Failures"
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: flask.request.cookies.get($KEY, ...)
+          - pattern: flask.request.cookies[$KEY]
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i)^['"](user(name)?|user_?id|role|is_?admin)['"]$
+
+  - id: weak-hash-md5
+    languages: [python]
+    severity: WARNING
+    message: >-
+      MD5 is broken for security use. Use hashlib.sha256 for integrity or a
+      password hashing function (werkzeug.security, bcrypt, argon2) for passwords.
+    metadata:
+      cwe: "CWE-328: Use of Weak Hash"
+      owasp: "A04:2025 - Cryptographic Failures"
+      category: security
+    pattern: hashlib.md5(...)

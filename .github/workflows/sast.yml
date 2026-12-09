@@ -1,0 +1,115 @@
+name: Task C - Static Analysis (SAST)
+
+on:
+  push:
+    branches: ["main", "master", "task-c/**"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+# Least privilege: jobs only read the code. SARIF upload needs security-events.
+permissions:
+  contents: read
+
+# Third-party actions and the Semgrep image are pinned to digests because tags can be moved.
+jobs:
+  semgrep:
+    name: Semgrep
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # publish results to the Security tab
+    container:
+      image: semgrep/semgrep@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062 # 1.187.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # --error fails the build on any finding that has not been fixed or
+      # suppressed with a justified nosemgrep comment.
+      - name: Run Semgrep
+        run: |
+          semgrep scan \
+            --config p/owasp-top-ten \
+            --config p/python \
+            --config p/flask \
+            --config p/secrets \
+            --config p/dockerfile \
+            --config p/github-actions \
+            --config .semgrep/custom-rules.yml \
+            --metrics=off \
+            --sarif-output=semgrep.sarif \
+            --json-output=semgrep.json \
+            --error \
+            .
+
+      - name: Findings by rule (job summary)
+        if: always()
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, collections
+          data = json.load(open("semgrep.json"))
+          counts = collections.Counter(r["check_id"].split(".")[-1] for r in data["results"])
+          print(f"### Semgrep: {len(data['results'])} blocking finding(s)\n")
+          print("| Rule | Findings |\n| --- | --- |")
+          for rule, n in counts.most_common():
+              print(f"| {rule} | {n} |")
+          EOF
+
+      - name: Upload SARIF to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+      - name: Save reports for auditors
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: semgrep-report
+          path: |
+            semgrep.sarif
+            semgrep.json
+
+  bandit:
+    name: Bandit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Bandit
+        run: pip install "bandit[sarif]==1.9.4"
+
+      # Second opinion: Bandit checks Python AST patterns that Semgrep's
+      # rulesets may not, such as hardcoded secrets by variable name.
+      - name: Run Bandit
+        run: |
+          bandit -r . -x ./.venv,./static -f txt
+          bandit -r . -x ./.venv,./static -q -f sarif -o bandit.sarif --exit-zero
+          bandit -r . -x ./.venv,./static -q -f json -o bandit.json --exit-zero
+
+      - name: Upload SARIF to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: bandit.sarif
+          category: bandit
+
+      - name: Save reports for auditors
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bandit-report
+          path: |
+            bandit.sarif
+            bandit.json
