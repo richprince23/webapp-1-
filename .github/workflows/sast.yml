@@ -94,9 +94,10 @@ jobs:
       # rulesets may not, such as hardcoded secrets by variable name.
       - name: Run Bandit
         run: |
-          bandit -r . -x ./.venv,./static -f txt
+          # Write the reports first so they upload even when the gate fails.
           bandit -r . -x ./.venv,./static -q -f sarif -o bandit.sarif --exit-zero
           bandit -r . -x ./.venv,./static -q -f json -o bandit.json --exit-zero
+          bandit -r . -x ./.venv,./static -f txt
 
       - name: Upload SARIF to code scanning
         if: always()
