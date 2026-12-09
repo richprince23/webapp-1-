@@ -1,0 +1,6 @@
+# Task C scan scope: app code, Dockerfile and pipeline config only.
+.venv/
+venv/
+__pycache__/
+static/
+*.db
