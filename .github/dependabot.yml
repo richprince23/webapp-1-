@@ -1,0 +1,25 @@
+# Keeps the supply chain current: Dependabot opens a PR when a pinned base
+# image digest, Python package or Action SHA has a newer release. Each PR
+# re-runs the SBOM pipeline, so an update is only merged once it scans clean.
+# The 7-day cooldown skips brand-new releases,
+# which is when a hijacked package is most likely to be live.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

@@ -1,13 +1,21 @@
 name: Task E - Supply Chain Audit (SBOM)
 
+# Runs on every change to the app, on pull requests, and weekly so that new
+# CVEs published against an unchanged image are still caught (SSDF RV.1.1).
 on:
   push:
     branches: ["main", "master"]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # Monday 06:00 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Third-party actions are pinned to commit SHAs because tags can be moved.
+# Third-party actions are pinned to full commit SHAs, not tags. In March 2026
+# attackers force-pushed malicious code onto 76 of 77 trivy-action tags;
+# SHA-pinned workflows were not affected.
 jobs:
   generate-sbom:
     name: Build, Generate and Sign SBOM
@@ -22,64 +30,101 @@ jobs:
       - name: Build local container image
         run: docker build -t temp-target:latest .
 
-      - name: Run Anchore Syft
+      - name: Generate SBOM (CycloneDX, security format)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: "temp-target:latest"
           format: "cyclonedx-json@1.6" # Trivy 0.70.0 cannot read the 1.7 default
-          output-file: "sbom.json"
-          upload-artifact: false # only the signed copy is uploaded below
+          output-file: "sbom.cdx.json"
+          upload-artifact: false # only the signed copies are uploaded below
+
+      - name: Generate SBOM (SPDX, licence format)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: "temp-target:latest"
+          format: "spdx-json"
+          output-file: "sbom.spdx.json"
+          upload-artifact: false
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Sign SBOM (keyless)
-        run: cosign sign-blob --yes --bundle sbom.json.sigstore.json sbom.json
+      - name: Sign SBOMs (keyless, logged in Rekor)
+        run: |
+          for f in sbom.cdx.json sbom.spdx.json; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
 
       - name: Save Artifact for Auditors
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cyclonedx-sbom
+          name: signed-sbom
           path: |
-            sbom.json
-            sbom.json.sigstore.json
+            sbom.cdx.json
+            sbom.cdx.json.sigstore.json
+            sbom.spdx.json
+            sbom.spdx.json.sigstore.json
+          retention-days: 90
           if-no-files-found: error
 
   scan-sbom:
-    name: Scan SBOM for Vulnerabilities
+    name: Verify and Scan SBOM
     needs: generate-sbom
     runs-on: ubuntu-latest
     steps:
       - name: Download signed SBOM
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: cyclonedx-sbom
+          name: signed-sbom
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Verify SBOM signature
+      # Refuse to scan anything this exact workflow did not sign
+      - name: Verify SBOM signatures
         run: |
-          cosign verify-blob \
-            --bundle sbom.json.sigstore.json \
-            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            sbom.json
+          for f in sbom.cdx.json sbom.spdx.json; do
+            cosign verify-blob \
+              --bundle "$f.sigstore.json" \
+              --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "$f"
+          done
 
       - name: Report all known vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: sbom
-          scan-ref: sbom.json
+          scan-ref: sbom.cdx.json
           format: table
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           exit-code: "0"
 
-      - name: Fail on CRITICAL vulnerabilities
+      - name: Save vulnerability report (JSON)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: sbom
-          scan-ref: sbom.json
+          scan-ref: sbom.cdx.json
+          format: json
+          output: vuln-report.json
+          exit-code: "0"
+
+      - name: Upload vulnerability report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vuln-report
+          path: vuln-report.json
+          retention-days: 90
+
+      # Gate: fail on any CRITICAL or HIGH that has a fix available. Unfixed
+      # findings are reported above but cannot be acted on yet, so they do not
+      # block; the weekly run re-checks them until Debian ships a patch.
+      - name: Fail on fixable HIGH/CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: sbom
+          scan-ref: sbom.cdx.json
           format: table
-          severity: CRITICAL
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
           exit-code: "1"
