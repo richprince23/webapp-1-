@@ -1,7 +1,8 @@
 # app.py
 import os
 import sqlite3
-from flask import Flask, request, redirect, url_for, make_response, flash
+from flask import Flask, request, redirect, url_for, flash, session
+from markupsafe import escape
 
 def get_db_connection():
     conn = sqlite3.connect(os.environ.get('DB_PATH', 'database.db'))
@@ -9,18 +10,19 @@ def get_db_connection():
     return conn
 
 app = Flask(__name__)
-app.secret_key = 'a-very-secret-and-unique-key'
+# Signs the session cookie. Read from the environment, never from source code.
+# Random fallback means sessions reset on restart, which is safe by default.
+app.secret_key = os.environ.get('SECRET_KEY') or os.urandom(32)
 
 @app.route('/')
 def home():
-    logged_in_user = request.cookies.get('username')
+    logged_in_user = session.get('username')
     current_user = None
 
     conn = get_db_connection()
     
     if logged_in_user:
-        query = f"SELECT * FROM users WHERE username = '{logged_in_user}'"
-        current_user = conn.execute(query).fetchone()
+        current_user = conn.execute('SELECT * FROM users WHERE username = ?', (logged_in_user,)).fetchone()
 
     products = conn.execute('SELECT * FROM products').fetchall()
     conn.close()
@@ -32,7 +34,7 @@ def home():
         <link rel="stylesheet" href="{ url_for('static', filename='css/style.css') }">
     </head>
     <body>
-        <h1>Welcome to My Shop{', ' + current_user['username'] if current_user else ''}!</h1>
+        <h1>Welcome to My Shop{', ' + escape(current_user['username']) if current_user else ''}!</h1>
         
         <nav>
             <a href="{ url_for('home') }">Home</a> | 
@@ -60,9 +62,9 @@ def home():
     for product in products:
         html += f"""
         <div>
-            <h2><a href="{url_for('product_page', product_id=product['id'])}">{product['name']}</a></h2>
-            <p><strong>Price:</strong> £{product['price']} | <strong>Seller:</strong> {product['seller_name']}</p>
-            <p>{product['description']}</p>
+            <h2><a href="{url_for('product_page', product_id=product['id'])}">{escape(product['name'])}</a></h2>
+            <p><strong>Price:</strong> £{escape(product['price'])} | <strong>Seller:</strong> {escape(product['seller_name'])}</p>
+            <p>{escape(product['description'])}</p>
         </div>
         <hr>
         """
@@ -96,8 +98,7 @@ def register():
 
         conn = get_db_connection()
         try:
-            query = f"INSERT INTO users (username, password) VALUES ('{username}', '{password}')"
-            conn.execute(query)
+            conn.execute('INSERT INTO users (username, password) VALUES (?, ?)', (username, password))
             conn.commit()
         except conn.IntegrityError:
             flash("Username already exists. Please choose another.")
@@ -138,14 +139,13 @@ def login():
         password = request.form['password']
         
         conn = get_db_connection()
-        query = f"SELECT * FROM users WHERE username = '{username}' AND password = '{password}'"
-        user = conn.execute(query).fetchone()
+        user = conn.execute('SELECT * FROM users WHERE username = ? AND password = ?', (username, password)).fetchone()
         conn.close()
 
         if user:
-            resp = make_response(redirect(url_for('home')))
-            resp.set_cookie('username', user['username'])
-            return resp
+            session.clear()
+            session['username'] = user['username']
+            return redirect(url_for('home'))
         else:
             flash('Incorrect username or password.')
             return redirect(url_for('login'))
@@ -175,14 +175,13 @@ def login():
 
 @app.route('/logout')
 def logout():
-    resp = make_response(redirect(url_for('login')))
-    resp.delete_cookie('username')
+    session.clear()
     flash('You have been logged out.')
-    return resp
+    return redirect(url_for('login'))
 
 @app.route('/become_seller', methods=('GET', 'POST'))
 def become_seller():
-    logged_in_user = request.cookies.get('username')
+    logged_in_user = session.get('username')
     if not logged_in_user:
         flash("You must be logged in to do this.")
         return redirect(url_for('login'))
@@ -190,8 +189,7 @@ def become_seller():
     conn = get_db_connection()
     
     if request.method == 'POST':
-        query = f"UPDATE users SET is_seller = 1 WHERE username = '{logged_in_user}'"
-        conn.execute(query)
+        conn.execute('UPDATE users SET is_seller = 1 WHERE username = ?', (logged_in_user,))
         conn.commit()
         conn.close()
         flash("Congratulations, you are now a seller!")
@@ -213,13 +211,13 @@ def become_seller():
 
 @app.route('/add', methods=('GET', 'POST'))
 def add_product():
-    logged_in_user = request.cookies.get('username')
+    logged_in_user = session.get('username')
     if not logged_in_user:
         flash("You need to be logged in.")
         return redirect(url_for('login'))
 
     conn = get_db_connection()
-    user = conn.execute(f"SELECT * FROM users WHERE username = '{logged_in_user}'").fetchone()
+    user = conn.execute('SELECT * FROM users WHERE username = ?', (logged_in_user,)).fetchone()
     
     if not (user['is_seller'] or user['is_admin']):
         flash("You must be a seller or admin to add products.")
@@ -231,8 +229,8 @@ def add_product():
         price = request.form['price']
         description = request.form['description']
 
-        query = f"INSERT INTO products (name, price, description, seller_name) VALUES ('{name}', '{price}', '{description}', '{logged_in_user}')"
-        conn.execute(query)
+        conn.execute('INSERT INTO products (name, price, description, seller_name) VALUES (?, ?, ?, ?)',
+                     (name, price, description, logged_in_user))
         conn.commit()
         conn.close()
         
@@ -262,14 +260,13 @@ def add_product():
 
 @app.route('/edit/<int:product_id>', methods=('GET', 'POST'))
 def edit_product(product_id):
-    logged_in_user = request.cookies.get('username')
+    logged_in_user = session.get('username')
     if not logged_in_user:
         flash("You need to be logged in.")
         return redirect(url_for('login'))
 
     conn = get_db_connection()
-    user_query = f"SELECT * FROM users WHERE username = '{logged_in_user}'"
-    user = conn.execute(user_query).fetchone()
+    user = conn.execute('SELECT * FROM users WHERE username = ?', (logged_in_user,)).fetchone()
     
     if not (user['is_seller'] or user['is_admin']):
         flash("You must be a seller or admin to manage products.")
@@ -281,34 +278,34 @@ def edit_product(product_id):
         price = request.form['price']
         description = request.form['description']
 
-        update_query = f"UPDATE products SET name = '{name}', price = '{price}', description = '{description}' WHERE id = {product_id}"
-        conn.execute(update_query)
+        conn.execute('UPDATE products SET name = ?, price = ?, description = ? WHERE id = ?',
+                     (name, price, description, product_id))
         conn.commit()
         conn.close()
         
         flash("Product updated successfully!")
         return redirect(url_for('home'))
 
-    product_query = f"SELECT * FROM products WHERE id = {product_id}"
-    product = conn.execute(product_query).fetchone()
+    product = conn.execute('SELECT * FROM products WHERE id = ?', (product_id,)).fetchone()
     conn.close()
 
     if not product:
         flash("Product not found.")
         return redirect(url_for('home'))
 
+    # nosemgrep: python.flask.security.injection.raw-html-concat.raw-html-format -- TC-FP-01 false positive: every DB value is wrapped in markupsafe.escape and product_id is an int route; rule only knows flask.escape, gone since Flask 3.0
     html = f"""
     <!DOCTYPE html><html><body>
-    <h1>Edit Product: {product['name']}</h1>
+    <h1>Edit Product: {escape(product['name'])}</h1>
     <form method="post">
         <label for="name">Product Name</label>
-        <input type="text" name="name" id="name" value="{product['name']}" required>
+        <input type="text" name="name" id="name" value="{escape(product['name'])}" required>
         <br>
         <label for="price">Price</label>
-        <input type="number" step="0.01" name="price" id="price" value="{product['price']}" required>
+        <input type="number" step="0.01" name="price" id="price" value="{escape(product['price'])}" required>
         <br>
         <label for="description">Description</label>
-        <textarea name="description" id="description" required>{product['description']}</textarea>
+        <textarea name="description" id="description" required>{escape(product['description'])}</textarea>
         <br>
         <button type="submit">Save Changes</button>
     </form>
@@ -316,26 +313,25 @@ def edit_product(product_id):
     <a href="{url_for('home')}">Cancel</a>
     </body></html>
     """
+    # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string -- TC-FP-01 false positive: every DB value is wrapped in markupsafe.escape and product_id is an int route; rule only knows flask.escape, gone since Flask 3.0
     return html
 
 @app.route('/delete/<int:product_id>')
 def delete_product(product_id):
-    logged_in_user = request.cookies.get('username')
+    logged_in_user = session.get('username')
     if not logged_in_user:
         flash("You need to be logged in.")
         return redirect(url_for('login'))
 
     conn = get_db_connection()
-    user_query = f"SELECT * FROM users WHERE username = '{logged_in_user}'"
-    user = conn.execute(user_query).fetchone()
+    user = conn.execute('SELECT * FROM users WHERE username = ?', (logged_in_user,)).fetchone()
     
     if not (user['is_seller'] or user['is_admin']):
         flash("You must be a seller or admin to manage products.")
         conn.close()
         return redirect(url_for('home'))
 
-    delete_query = f"DELETE FROM products WHERE id = {product_id}"
-    conn.execute(delete_query)
+    conn.execute('DELETE FROM products WHERE id = ?', (product_id,))
     conn.commit()
     conn.close()
     
@@ -344,14 +340,13 @@ def delete_product(product_id):
 
 @app.route('/product/<int:product_id>', methods=('GET', 'POST'))
 def product_page(product_id):
-    logged_in_user = request.cookies.get('username')
+    logged_in_user = session.get('username')
     current_user = None
     
     conn = get_db_connection()
     
     if logged_in_user:
-        user_query = f"SELECT * FROM users WHERE username = '{logged_in_user}'"
-        current_user = conn.execute(user_query).fetchone()
+        current_user = conn.execute('SELECT * FROM users WHERE username = ?', (logged_in_user,)).fetchone()
 
     if request.method == 'POST':
         if not current_user:
@@ -360,19 +355,17 @@ def product_page(product_id):
             return redirect(url_for('login'))
         
         comment = request.form['comment']
-        query = f"INSERT INTO reviews (product_id, author_name, comment) VALUES ({product_id}, '{logged_in_user}', '{comment}')"
-        conn.execute(query)
+        conn.execute('INSERT INTO reviews (product_id, author_name, comment) VALUES (?, ?, ?)',
+                     (product_id, logged_in_user, comment))
         conn.commit()
         flash("Your review has been submitted!")
         
         conn.close()
         return redirect(url_for('product_page', product_id=product_id))
 
-    product_query = f'SELECT * FROM products WHERE id = {product_id}'
-    product = conn.execute(product_query).fetchone()
+    product = conn.execute('SELECT * FROM products WHERE id = ?', (product_id,)).fetchone()
     
-    reviews_query = f'SELECT * FROM reviews WHERE product_id = {product_id}'
-    reviews = conn.execute(reviews_query).fetchall()
+    reviews = conn.execute('SELECT * FROM reviews WHERE product_id = ?', (product_id,)).fetchall()
     conn.close() 
 
     if not product:
@@ -389,12 +382,13 @@ def product_page(product_id):
                 </p>
             """
 
+    # nosemgrep: python.flask.security.injection.raw-html-concat.raw-html-format -- TC-FP-01 false positive: every DB value is wrapped in markupsafe.escape and product_id is an int route; rule only knows flask.escape, gone since Flask 3.0
     html = f"""
     <!DOCTYPE html><html><body>
-    <h1>{product['name']}</h1>
-    <p><strong>Price:</strong> £{product['price']}</p>
-    <p><strong>Seller:</strong> {product['seller_name']}</p>
-    <p>{product['description']}</p>
+    <h1>{escape(product['name'])}</h1>
+    <p><strong>Price:</strong> £{escape(product['price'])}</p>
+    <p><strong>Seller:</strong> {escape(product['seller_name'])}</p>
+    <p>{escape(product['description'])}</p>
     
     {edit_delete_links}
     
@@ -403,7 +397,8 @@ def product_page(product_id):
     """
     if reviews:
         for review in reviews:
-            html += f"<p><strong>{review['author_name']}:</strong> {review['comment']}</p>"
+            # nosemgrep: python.flask.security.injection.raw-html-concat.raw-html-format -- TC-FP-01 false positive: every DB value is wrapped in markupsafe.escape and product_id is an int route; rule only knows flask.escape, gone since Flask 3.0
+            html += f"<p><strong>{escape(review['author_name'])}:</strong> {escape(review['comment'])}</p>"
     else:
         html += "<p>No reviews yet.</p>"
 
@@ -417,17 +412,18 @@ def product_page(product_id):
         """
         
     html += "<br><a href='/'>Back to Home</a></body></html>"
+    # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string -- TC-FP-01 false positive: every DB value is wrapped in markupsafe.escape and product_id is an int route; rule only knows flask.escape, gone since Flask 3.0
     return html
 
 @app.route('/admin')
 def admin_panel():
-    logged_in_user = request.cookies.get('username')
+    logged_in_user = session.get('username')
     if not logged_in_user:
         flash("You must be logged in to view this page.")
         return redirect(url_for('login'))
     
     conn = get_db_connection()
-    user = conn.execute(f"SELECT * FROM users WHERE username = '{logged_in_user}'").fetchone()
+    user = conn.execute('SELECT * FROM users WHERE username = ?', (logged_in_user,)).fetchone()
     
     if not user or not user['is_admin']:
         flash("You are not authorised to view this page.")
@@ -442,19 +438,19 @@ def admin_panel():
     <!DOCTYPE html>
     <html><head><title>Admin Panel</title></head>
     <body>
-        <h1>Admin Panel - Welcome, {user['username']}</h1>
+        <h1>Admin Panel - Welcome, {escape(user['username'])}</h1>
         <h2>Users</h2>
         <ul>
     """
     for u in users:
-        html += f"<li>{u['username']}</li>"
+        html += f"<li>{escape(u['username'])}</li>"
     
     html += "</ul><h2>All Products</h2><ul>"
 
     for p in products:
         html += f"""
         <li>
-            {p['name']} 
+            {escape(p['name'])} 
             <a href="{url_for('delete_product', product_id=p['id'])}">[Delete]</a>
         </li>
         """
@@ -463,4 +459,5 @@ def admin_panel():
     return html
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=8080, debug=os.environ.get('FLASK_DEBUG') == '1')
+    # nosemgrep: python.flask.security.audit.app-run-param-config.avoid_app_run_with_bad_host -- TC-AR-01 accepted risk: 0.0.0.0 is required inside the container; Docker port mapping is the network boundary
+    app.run(host='0.0.0.0', port=8080, debug=os.environ.get('FLASK_DEBUG') == '1')  # nosec B104
