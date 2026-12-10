@@ -30,45 +30,32 @@ jobs:
       - name: Build local container image
         run: docker build -t temp-target:latest .
 
-      - name: Generate SBOM (CycloneDX, security format)
+      - name: Run Anchore Syft (CycloneDX SBOM)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: "temp-target:latest"
           format: "cyclonedx-json@1.6" # Trivy 0.70.0 cannot read the 1.7 default
-          output-file: "sbom.cdx.json"
-          upload-artifact: false # only the signed copies are uploaded below
+          output-file: "sbom.json"
+          upload-artifact: false # only the signed copy is uploaded below
 
       - name: Show SBOM size and the Flask entry (audit evidence)
         run: |
-          jq '[.components[] | select(.type != "file")] | length' sbom.cdx.json
-          jq '.components[] | select(.name == "flask")' sbom.cdx.json
-
-      - name: Generate SBOM (SPDX, licence format)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: "temp-target:latest"
-          format: "spdx-json"
-          output-file: "sbom.spdx.json"
-          upload-artifact: false
+          jq '[.components[] | select(.type != "file")] | length' sbom.json
+          jq '.components[] | select(.name == "flask")' sbom.json
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Sign SBOMs (keyless, logged in Rekor)
-        run: |
-          for f in sbom.cdx.json sbom.spdx.json; do
-            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
-          done
+      - name: Sign SBOM (keyless, logged in Rekor)
+        run: cosign sign-blob --yes --bundle sbom.json.sigstore.json sbom.json
 
       - name: Save Artifact for Auditors
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed-sbom
+          name: cyclonedx-sbom
           path: |
-            sbom.cdx.json
-            sbom.cdx.json.sigstore.json
-            sbom.spdx.json
-            sbom.spdx.json.sigstore.json
+            sbom.json
+            sbom.json.sigstore.json
           retention-days: 90
           if-no-files-found: error
 
@@ -80,27 +67,25 @@ jobs:
       - name: Download signed SBOM
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: signed-sbom
+          name: cyclonedx-sbom
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Refuse to scan anything this exact workflow did not sign
-      - name: Verify SBOM signatures
+      - name: Verify SBOM signature
         run: |
-          for f in sbom.cdx.json sbom.spdx.json; do
-            cosign verify-blob \
-              --bundle "$f.sigstore.json" \
-              --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
-              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-              "$f"
-          done
+          cosign verify-blob \
+            --bundle sbom.json.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            sbom.json
 
       - name: Report all known vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: sbom
-          scan-ref: sbom.cdx.json
+          scan-ref: sbom.json
           format: table
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           exit-code: "0"
@@ -109,7 +94,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: sbom
-          scan-ref: sbom.cdx.json
+          scan-ref: sbom.json
           format: json
           output: vuln-report.json
           exit-code: "0"
@@ -128,7 +113,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: sbom
-          scan-ref: sbom.cdx.json
+          scan-ref: sbom.json
           format: table
           severity: HIGH,CRITICAL
           ignore-unfixed: true
