@@ -38,6 +38,11 @@ jobs:
           output-file: "sbom.cdx.json"
           upload-artifact: false # only the signed copies are uploaded below
 
+      - name: Show SBOM size and the Flask entry (audit evidence)
+        run: |
+          jq '[.components[] | select(.type != "file")] | length' sbom.cdx.json
+          jq '.components[] | select(.name == "flask")' sbom.cdx.json
+
       - name: Generate SBOM (SPDX, licence format)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
