@@ -1,0 +1,4 @@
+# Test-only dependencies. Not installed in the Docker image.
+-c requirements.txt
+-r requirements.in
+pytest
