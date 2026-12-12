@@ -95,9 +95,9 @@ jobs:
       - name: Run Bandit
         run: |
           # Write the reports first so they upload even when the gate fails.
-          bandit -r . -x ./.venv,./static -q -f sarif -o bandit.sarif --exit-zero
-          bandit -r . -x ./.venv,./static -q -f json -o bandit.json --exit-zero
-          bandit -r . -x ./.venv,./static -f txt
+          bandit -r . -x ./.venv,./static,./tests -q -f sarif -o bandit.sarif --exit-zero
+          bandit -r . -x ./.venv,./static,./tests -q -f json -o bandit.json --exit-zero
+          bandit -r . -x ./.venv,./static,./tests -f txt
 
       - name: Upload SARIF to code scanning
         if: always()

@@ -1,0 +1,56 @@
+name: Unit and Security Regression Tests
+
+on:
+  push:
+    branches: ["main", "master", "task-c/**", "tests/**"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+# Least privilege: the tests only need to read the code.
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Same Python as the Docker image (python:3.14-slim).
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # Hash-locked, like the image: pip refuses any package that was changed.
+      - name: Install dependencies
+        run: pip install --require-hashes -r requirements-dev.txt
+
+      # Functional, auth/session, SQL injection and XSS regression tests.
+      # Any failing test fails the build, so a fixed bug cannot come back.
+      - name: Run tests
+        run: python -m pytest -v -p no:cacheprovider --junitxml=pytest-report.xml tests
+
+      - name: Test results (job summary)
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          suite = ET.parse("pytest-report.xml").getroot().find("testsuite")
+          total, failed = int(suite.get("tests")), int(suite.get("failures")) + int(suite.get("errors"))
+          print(f"### pytest: {total - failed} passed, {failed} failed\n")
+          print("| Test | Result |\n| --- | --- |")
+          for case in suite.iter("testcase"):
+              bad = case.find("failure") is not None or case.find("error") is not None
+              print(f"| {case.get('classname').split('.')[-1]}::{case.get('name')} | {'FAIL' if bad else 'pass'} |")
+          PY
+
+      - name: Save test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-report
+          path: pytest-report.xml
